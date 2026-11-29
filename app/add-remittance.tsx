@@ -483,25 +483,47 @@ export default function AddRemittanceScreen() {
         setLastTrackingCode(committedRemittanceId);
         setLastAgencyName(selectedAgency?.name || '');
         const receiptData = result?.data || {};
+        // The create endpoint does not always return receipt-only fields.
+        // Resolve the persisted order, exactly as the Orders receipt screen does.
+        let persistedOrder: { created_at?: string | null; status?: string; metadata?: Record<string, any> } | undefined;
+        try {
+          const ordersBody = new URLSearchParams({ api_token: apiToken });
+          const ordersResult = await fetchJson<{ success?: boolean; data?: { orders?: Array<{ id: string; type: string; created_at: string | null; status: string; metadata?: Record<string, any> }> } }>('orders.php', {
+            method: 'POST',
+            body: ordersBody.toString(),
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          });
+          const tracking = String(receiptData.tracking_number ?? committedRemittanceId);
+          persistedOrder = ordersResult.data?.orders?.find((item) =>
+            item.type === 'remittance' &&
+            (item.id === `remittance-${committedRemittanceId}` ||
+             String(item.metadata?.tracking_number ?? '') === tracking)
+          );
+        } catch {
+          // Submission is already committed. Never submit the remittance again.
+        }
+        const saved = persistedOrder?.metadata;
+        const savedText = (value: unknown, fallback = ''): string =>
+          value === null || value === undefined || String(value).trim() === '' ? fallback : String(value);
         setCompletedReceipt({
-          trackingNumber: String(receiptData.tracking_number ?? committedRemittanceId),
-          date: receiptData.created_at ? formatReceiptDate(String(receiptData.created_at)) : '',
-          sender: String(receiptData.sender ?? senderName.trim()),
-          receiver: String(receiptData.receiver ?? receiverName.trim()),
-          amountAfghani: receiptData.amount_afghani ?? submittedAmountAfghani,
-          amountToman: receiptData.amount_toman ?? cleanAmountToman,
+          trackingNumber: savedText(saved?.tracking_number, String(receiptData.tracking_number ?? committedRemittanceId)),
+          date: persistedOrder?.created_at ? formatReceiptDate(persistedOrder.created_at) : (receiptData.created_at ? formatReceiptDate(String(receiptData.created_at)) : ''),
+          sender: savedText(saved?.sender, String(receiptData.sender ?? senderName.trim())),
+          receiver: savedText(saved?.receiver, String(receiptData.receiver ?? receiverName.trim())),
+          amountAfghani: saved?.amount_afghani ?? receiptData.amount_afghani ?? submittedAmountAfghani,
+          amountToman: saved?.amount_toman ?? receiptData.amount_toman ?? cleanAmountToman,
           sourceCurrency: String(receiptData.source_currency ?? selectedSourceCurrency),
           destinationCurrency: String(receiptData.destination_currency ?? selectedDestinationCurrency),
           destinationCurrencyPrecision: Number(receiptData.destination_currency_precision ?? 2),
-          commissionPercentage: receiptData.commission_percentage ?? selectedRate?.commission_percentage ?? 0,
-          exchangeRate: receiptData.exchange_rate ?? selectedRate?.exchange_rate,
-          feeAmount: receiptData.fee?.fee_amount ?? 0,
-          totalCharged: receiptData.fee?.total_amount ?? cleanAmountToman,
-          feeType: receiptData.fee?.fee_type ?? 'fixed',
-          feeValue: receiptData.fee?.fee_value ?? '0',
-          destination: String(receiptData.destination ?? receiptData.agency_address ?? ''),
-          destinationCountry: String(receiptData.destination_country_name ?? ''),
-          status: String(receiptData.status ?? 'pending'),
+          commissionPercentage: saved?.exchange_commission_percentage ?? receiptData.commission_percentage ?? submissionRate.commission_percentage ?? 0,
+          exchangeRate: saved?.exchange_rate_value ?? receiptData.exchange_rate ?? submissionRate.exchange_rate,
+          feeAmount: saved?.fee_amount ?? receiptData.fee?.fee_amount ?? 0,
+          totalCharged: saved?.total_amount ?? receiptData.fee?.total_amount ?? cleanAmountToman,
+          feeType: saved?.fee_type ?? receiptData.fee?.fee_type ?? 'fixed',
+          feeValue: saved?.fee_value ?? receiptData.fee?.fee_value ?? '0',
+          destination: savedText(saved?.destination, savedText(receiptData.destination ?? receiptData.agency_address, selectedAgency.name)),
+          destinationCountry: savedText(saved?.destination_country_name, savedText(receiptData.destination_country_name, selectedCountry?.name ?? '')),
+          status: savedText(persistedOrder?.status, String(receiptData.status ?? 'pending')),
         });
         const newBalance =
           result?.new_balance ??
