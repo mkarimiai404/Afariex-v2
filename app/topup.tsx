@@ -19,7 +19,7 @@ type Operator = { title: string; min_amount: number; max_amount: number };
 type OperatorsResponse = { data?: { operators?: Record<string, Operator> } };
 type TopupStatus = 'success' | 'succeeded' | 'failed' | 'pending';
 type ChargeType = 'normal' | 'amazing';
-type FeePreview = { fee_amount: number; total_amount: number };
+type FeePreview = { fee_amount: number; total_amount: number; amount: number };
 
 const fallbackOperators: Record<string, Operator> = {
   MCI: { title: topupOperatorLabel('MCI'), min_amount: 50000, max_amount: 500000 },
@@ -174,8 +174,9 @@ export default function TopupScreen() {
   const cleanMobile = normalizeIranMobile(mobile);
   const cleanAmount = normalizeMoneyInput(amount);
   const numericAmount = Number(cleanAmount) || 0;
-  const totalCost = feePreview?.total_amount ?? numericAmount;
-  const balanceSufficient = walletBalance !== null && feePreview !== null && walletBalance >= totalCost;
+  const validFeePreview = feePreview !== null && feePreview.amount === numericAmount && Number.isSafeInteger(numericAmount) && numericAmount > 0 && feePreview.total_amount === numericAmount + feePreview.fee_amount;
+   const totalCost = validFeePreview ? feePreview!.total_amount : numericAmount;
+  const balanceSufficient = walletBalance !== null && validFeePreview && walletBalance >= totalCost;
 
   const updateMobile = (value: string) => {
     setMobile(value);
@@ -205,10 +206,10 @@ export default function TopupScreen() {
         const fee = response?.data?.fee;
         const feeAmount = Number(fee?.fee_amount);
         const feeTotal = Number(fee?.total_amount);
-        if (!Number.isFinite(feeAmount) || feeAmount < 0 || !Number.isFinite(feeTotal) || feeTotal < numericAmount) {
+        if (!Number.isSafeInteger(feeAmount) || feeAmount < 0 || !Number.isSafeInteger(feeTotal) || feeTotal !== numericAmount + feeAmount) {
           throw new Error('Invalid mobile recharge fee preview');
         }
-        setFeePreview({ fee_amount: feeAmount, total_amount: feeTotal });
+        setFeePreview({ fee_amount: feeAmount, total_amount: feeTotal, amount: numericAmount });
       })
       .catch((error) => {
         if (__DEV__) console.log('[AFARIEX-DEBUG] topup fee preview unavailable', { error: error instanceof Error ? error.name : 'unknown' });
@@ -238,7 +239,7 @@ export default function TopupScreen() {
   };
 
   const submit = async () => {
-    if (!token || !userId || submitting || !tryAcquireInFlight(submitInFlight)) return;
+    if (!token || !userId || submitting || !validFeePreview || !balanceSufficient || validate() || !tryAcquireInFlight(submitInFlight)) return;
     setSubmitting(true);
     resultOwnerId.current = userId;
     clientRequestId.current ??= createClientRequestId();
@@ -492,7 +493,7 @@ export default function TopupScreen() {
             {walletBalance === null && !balanceLoading && <TouchableOpacity onPress={refreshPreflightBalance}><Text style={styles.balanceHint}>موجودی دریافت نشد؛ برای تلاش دوباره لمس کنید.</Text></TouchableOpacity>}
             {walletBalance !== null && feePreview !== null && !balanceSufficient && <Text style={styles.insufficient}>موجودی کیف پول برای این خرید کافی نیست.</Text>}
             <Text style={styles.notice}>مبلغ شارژ و کارمزد به تومان از کیف پول کسر می‌شود. اگر پاسخ شبکه قطع شود، درخواست با همین شناسه قابل پیگیری است.</Text>
-            <TouchableOpacity style={[styles.primaryButton, (balanceLoading || feeLoading || feePreview === null || !balanceSufficient || submitting) && styles.disabledButton]} onPress={submit} disabled={balanceLoading || feeLoading || feePreview === null || !balanceSufficient || submitting}>
+            <TouchableOpacity style={[styles.primaryButton, (balanceLoading || feeLoading || !validFeePreview || !balanceSufficient || submitting) && styles.disabledButton]} onPress={submit} disabled={balanceLoading || feeLoading || !validFeePreview || !balanceSufficient || submitting}>
               {submitting ? <ActivityIndicator color={appColors.background} /> : <Text style={styles.primaryText}>تأیید و خرید</Text>}
             </TouchableOpacity>
             <TouchableOpacity style={styles.secondaryButton} onPress={() => setStep('form')}><Text style={styles.secondaryText}>بازگشت و ویرایش</Text></TouchableOpacity>

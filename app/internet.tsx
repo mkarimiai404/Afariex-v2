@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Stack, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -22,7 +22,8 @@ export default function InternetScreen() {
  const { userId,userToken,isAuthenticated,isInitialized } = useAuth();
  const [items,setItems]=useState<Package[]>([]);const [loading,setLoading]=useState(true);const [working,setWorking]=useState(false);
  const [operator,setOperator]=useState('MTN');const [sim,setSim]=useState('credit');const [mobile,setMobile]=useState('');const [duration,setDuration]=useState('all');
- const [selected,setSelected]=useState('');const [fee,setFee]=useState<{fee_amount:number;total_amount:number}|null>(null);
+ const [selected,setSelected]=useState('');const [fee,setFee]=useState<{fee_amount:number;total_amount:number;package_id:string;amount:number}|null>(null);
+ const purchaseLock=useRef(false);
  const [receipt,setReceipt]=useState<Receipt|null>(null);const [pendingId,setPendingId]=useState('');
  const storageKey=`afariex_internet_pending_${encodeURIComponent(userId||'')}`;
  const load=useCallback(async()=>{
@@ -43,7 +44,7 @@ export default function InternetScreen() {
   if(!choice||!userToken)return;
   const body=new URLSearchParams({api_token:userToken,service_code:'internet_package',amount:String(choice.amount)});
   fetchJson<any>('service-fee-preview.php',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()})
-   .then(r=>{if(alive&&r?.success===true){const f=r?.data?.fee;if(f)setFee({fee_amount:Number(f.fee_amount),total_amount:Number(f.total_amount)});}})
+   .then(r=>{if(alive&&r?.success===true){const f=r?.data?.fee;if(f){const base=Number(choice.amount),charge=Number(f.fee_amount),total=Number(f.total_amount);if(Number.isSafeInteger(base)&&base>0&&Number.isSafeInteger(charge)&&charge>=0&&Number.isSafeInteger(total)&&total===base+charge)setFee({fee_amount:charge,total_amount:total,package_id:choice.id,amount:base});}}})
    .catch(()=>{});return()=>{alive=false};
  },[choice,userToken]);
  const check=useCallback(async(id:string)=>{
@@ -60,14 +61,16 @@ export default function InternetScreen() {
   }
   finally{setWorking(false);}
  },[userToken,storageKey]);
+ const validFee=!!choice && !!fee && fee.package_id===choice.id && fee.amount===choice.amount && Number.isSafeInteger(fee.total_amount) && fee.total_amount===choice.amount+fee.fee_amount;
  const buy=async()=>{
   const normalized=digits(mobile).replace(/[\s().-]/g,'');
   if(!/^09\d{9}$/.test(normalized)){Alert.alert('شماره نامعتبر','شماره باید ۱۱ رقم و با ۰۹ شروع شود.');return;}
-  if(!choice||!fee||!userToken||!userId||working)return;
+  if(!choice||!fee||!validFee||!userToken||!userId||working||purchaseLock.current)return;
   if(pendingId){Alert.alert('سفارش در انتظار','ابتدا وضعیت سفارش قبلی را بررسی کنید.');return;}
   Alert.alert('تأیید خرید بسته اینترنت',`${choice.title}\nشماره: ${normalized}\nمبلغ: ${fmt(choice.amount)} تومان\nکارمزد: ${fmt(fee.fee_amount)} تومان\nمجموع برداشت از کیف پول: ${fmt(fee.total_amount)} تومان`,[
    {text:'انصراف',style:'cancel'},
    {text:'پرداخت از کیف پول',onPress:async()=>{
+    if(purchaseLock.current)return;purchaseLock.current=true;
     const requestId=uuid();setWorking(true);
     // Persist before request: prevent accidental second provider purchase on network timeout.
     try{await AsyncStorage.setItem(storageKey,requestId);setPendingId(requestId);
@@ -81,7 +84,7 @@ export default function InternetScreen() {
        Alert.alert('خرید انجام نشد',error.safeMessage||'اطلاعات خرید یا موجودی کیف پول را بررسی کنید.');
      }else Alert.alert('وضعیت نامشخص','ممکن است درخواست ثبت شده باشد. دوباره خرید نکنید؛ از دکمه پیگیری استفاده کنید.');
     }
-    finally{setWorking(false);}
+    finally{purchaseLock.current=false;setWorking(false);}
    }}]);
  };
  return <SafeAreaView style={s.screen}><Stack.Screen options={{headerShown:false}}/><View style={s.top}><TouchableOpacity accessibilityRole="button" onPress={()=>router.back()} style={s.back}><Ionicons name="arrow-forward" size={23} color={appColors.primary}/></TouchableOpacity><Text style={s.heading}>خرید بسته اینترنت</Text><View style={{width:42}}/></View>
@@ -93,7 +96,7 @@ export default function InternetScreen() {
   {loading?<ActivityIndicator size="large" color={appColors.primary}/>:visible.length===0?<Text style={s.empty}>در این دسته بسته فعالی وجود ندارد. بسته‌ها باید ابتدا در پنل مدیریت از آینکس دریافت و فعال شوند.</Text>:visible.map(p=><TouchableOpacity key={p.id} style={[s.package,selected===p.id&&s.packageSelected]} onPress={()=>setSelected(p.id)}><View style={s.packageIcon}><Ionicons name="cellular" size={21} color={appColors.primary}/></View><View style={{flex:1}}><Text style={s.packageTitle}>{p.title}</Text><Text style={s.muted}>{durations[p.internet_type]||p.internet_type} · {p.sim_type==='credit'?'اعتباری':'دائمی'}</Text></View><View style={{alignItems:'flex-end'}}><Text style={s.price}>{fmt(p.amount)}</Text><Text style={s.muted}>تومان</Text></View><Ionicons name={selected===p.id?'checkmark-circle':'ellipse-outline'} size={21} color={selected===p.id?appColors.primary:appColors.textMuted}/></TouchableOpacity>)}
   </View>
   {choice&&<View style={s.card}><Text style={s.sectionTitle}>خلاصه خرید</Text><View style={s.line}><Text style={s.muted}>قیمت بسته</Text><Text style={s.value}>{fmt(choice.amount)} تومان</Text></View><View style={s.line}><Text style={s.muted}>کارمزد خدمت</Text><Text style={s.value}>{fee?`${fmt(fee.fee_amount)} تومان`:'در حال محاسبه'}</Text></View><View style={[s.line,{borderBottomWidth:0}]}><Text style={s.total}>جمع پرداختی از کیف پول</Text><Text style={s.total}>{fee?fmt(fee.total_amount):'—'} تومان</Text></View></View>}
-  <TouchableOpacity style={[s.buy,(!choice||!fee||working||!!pendingId)&&s.disabled]} disabled={!choice||!fee||working||!!pendingId} onPress={buy}>{working?<ActivityIndicator color={appColors.background}/>:<><Ionicons name="shield-checkmark" size={20} color={appColors.background}/><Text style={s.buyText}>خرید امن از کیف پول</Text></>}</TouchableOpacity>
+  <TouchableOpacity style={[s.buy,(!choice||!validFee||working||!!pendingId)&&s.disabled]} disabled={!choice||!validFee||working||!!pendingId} onPress={buy}>{working?<ActivityIndicator color={appColors.background}/>:<><Ionicons name="shield-checkmark" size={20} color={appColors.background}/><Text style={s.buyText}>خرید امن از کیف پول</Text></>}</TouchableOpacity>
   {receipt&&<View style={s.card}><Text style={s.sectionTitle}>رسید سفارش</Text><Text style={[s.receiptStatus,{color:receipt.status==='success'?'#047857':receipt.status==='failed'?'#b91c1c':'#b45309'}]}>{receipt.status==='success'?'خرید موفق':receipt.status==='failed'?'ناموفق؛ مبلغ مسترد شد':'در انتظار تأیید آینکس'}</Text><Text style={s.muted}>{receipt.product_title}</Text><Text style={s.muted}>شناسه سفارش: {receipt.order_id}</Text><Text style={s.muted}>کد پیگیری: {receipt.tracking_code||'در انتظار'}</Text><Text style={s.value}>مبلغ نهایی: {fmt(receipt.total_amount)} تومان</Text>{receipt.status==='pending'&&<TouchableOpacity style={s.secondary} disabled={working} onPress={()=>check(receipt.client_request_id)}><Text style={s.secondaryText}>استعلام وضعیت</Text></TouchableOpacity>}</View>}
  </ScrollView></SafeAreaView>;
 }
